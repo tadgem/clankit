@@ -3,11 +3,13 @@
 from clankit.git.parser import (
     RECORD_SEP,
     UNIT_SEP,
+    build_submodule_tree,
     parse_branches,
     parse_diff,
     parse_log_nodes,
     parse_status_porcelain,
     parse_stashes,
+    parse_submodules,
     parse_tags,
 )
 
@@ -77,6 +79,60 @@ def test_parse_branches():
     assert branches[2].is_remote is True
     assert branches[2].remote_name == "origin"
     assert branches[2].short_name == "main"
+
+
+def test_parse_branches_first_line_not_current_and_detached():
+    raw = (
+        "  alpha-feature       1111111 First alphabetical non-current branch\n"
+        "* (HEAD detached at 1111111) 1111111 Detached commit\n"
+        "  main                2222222 [origin/main] Main branch\n"
+        "  remotes/origin/HEAD -> origin/main\n"
+        "  remotes/origin/main 2222222 Main branch\n"
+    )
+    branches = parse_branches(raw)
+    names = [b.name for b in branches]
+    assert names == ["alpha-feature", "main", "origin/main"]
+    assert branches[0].is_current is False
+    assert branches[0].name == "alpha-feature"
+
+
+def test_parse_submodules_and_tree():
+    raw = (
+        " 1111111111111111111111111111111111111111 libs/core (v1.2.0)\n"
+        "+2222222222222222222222222222222222222222 libs/core/deps/util (heads/main)\n"
+        "-3333333333333333333333333333333333333333 libs/extra\n"
+        "U4444444444444444444444444444444444444444 tools (v0.1)\n"
+    )
+    subs = parse_submodules(raw, root_dir="/workspace/repo")
+    assert len(subs) == 4
+
+    by_path = {s.path: s for s in subs}
+    assert by_path["libs/core"].status_label == "Clean"
+    assert by_path["libs/core"].describe == "v1.2.0"
+    assert by_path["libs/core"].parent_path is None
+    assert [c.path for c in by_path["libs/core"].children] == ["libs/core/deps/util"]
+
+    assert by_path["libs/core/deps/util"].status_label == "Modified"
+    assert by_path["libs/core/deps/util"].parent_path == "libs/core"
+
+    assert by_path["libs/extra"].is_initialized is False
+    assert by_path["libs/extra"].status_label == "Uninitialized"
+
+    assert by_path["tools"].is_conflict is True
+
+    tree = build_submodule_tree(subs)
+    assert [n.label for n in tree] == ["libs", "tools"]
+    libs_node = tree[0]
+    assert libs_node.is_submodule is False
+    assert [n.label for n in libs_node.children] == ["core", "extra"]
+    core_node = libs_node.children[0]
+    assert core_node.is_submodule is True
+    assert core_node.submodule.path == "libs/core"
+    assert [n.label for n in core_node.children] == ["deps"]
+    deps_node = core_node.children[0]
+    assert deps_node.is_submodule is False
+    assert [n.label for n in deps_node.children] == ["util"]
+    assert deps_node.children[0].submodule.path == "libs/core/deps/util"
 
 
 def test_parse_stashes():

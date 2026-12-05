@@ -27,6 +27,7 @@ class ToolbarComponent:
         on_discard_click: Callable[[], None],
         get_repo_path: Callable[[], str],
         on_theme_change: Optional[Callable[[str], None]] = None,
+        on_open_parent_repo: Optional[Callable[[], None]] = None,
     ):
         self.parent_tag = parent_tag
         self.on_open_repo = on_open_repo
@@ -41,12 +42,15 @@ class ToolbarComponent:
         self.on_discard_click = on_discard_click
         self.get_repo_path = get_repo_path
         self.on_theme_change = on_theme_change
+        self.on_open_parent_repo = on_open_parent_repo
 
         self.pull_btn_tag = "tb_pull_btn"
         self.push_btn_tag = "tb_push_btn"
         self.fetch_btn_tag = "tb_fetch_btn"
         self.status_text_tag = "tb_status_text"
         self.repo_text_tag = "tb_repo_text"
+        self.parent_repo_btn_tag = "tb_parent_repo_btn"
+        self.parent_repo_tooltip_text_tag = "tb_parent_repo_tooltip_text"
 
         self.progress_group_tag = "tb_progress_group"
         self.progress_spinner_tag = "tb_progress_spinner"
@@ -97,6 +101,14 @@ class ToolbarComponent:
         with dpg.group(parent=self.parent_tag, horizontal=True):
             dpg.add_text("Repo: ", color=SourceTreeColors.TEXT_MUTED)
             dpg.add_text(self.get_repo_path(), tag=self.repo_text_tag, color=SourceTreeColors.PRIMARY_BLUE)
+            parent_btn = dpg.add_button(
+                label="Parent Repo",
+                tag=self.parent_repo_btn_tag,
+                show=False,
+                callback=self._handle_open_parent_repo,
+            )
+            with dpg.tooltip(parent_btn):
+                dpg.add_text("", tag=self.parent_repo_tooltip_text_tag)
             dpg.add_text("   Branch: ", color=SourceTreeColors.TEXT_MUTED)
             dpg.add_text("loading...", tag=self.status_text_tag, color=SourceTreeColors.STATUS_ADDED)
 
@@ -115,6 +127,21 @@ class ToolbarComponent:
     def _handle_theme_change(self, sender: str | int, app_data: str) -> None:
         if self.on_theme_change and app_data:
             self.on_theme_change(app_data)
+
+    def _handle_open_parent_repo(self) -> None:
+        if self.on_open_parent_repo:
+            self.on_open_parent_repo()
+
+    def update_superproject(self, superproject_path: Optional[str]) -> None:
+        """Show or hide the Parent Repo button depending on whether current repo is a submodule."""
+        if not dpg.does_item_exist(self.parent_repo_btn_tag):
+            return
+        if superproject_path:
+            dpg.show_item(self.parent_repo_btn_tag)
+            if dpg.does_item_exist(self.parent_repo_tooltip_text_tag):
+                dpg.set_value(self.parent_repo_tooltip_text_tag, f"Return to parent repository: {superproject_path}")
+        else:
+            dpg.hide_item(self.parent_repo_btn_tag)
 
     def set_busy(self, busy: bool, message: str = "") -> None:
         """Toggle network operation progress indicator and button states."""

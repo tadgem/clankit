@@ -1,8 +1,9 @@
 """Parsers for Git CLI command output."""
 
 from __future__ import annotations
+import os
 import re
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 from clankit.git.models import (
     BranchInfo,
     CommitNode,
@@ -12,6 +13,8 @@ from clankit.git.models import (
     FileDiff,
     RepoStatus,
     StashInfo,
+    SubmoduleInfo,
+    SubmoduleTreeNode,
     TagInfo,
 )
 
@@ -118,13 +121,20 @@ def parse_branches(raw_output: str) -> List[BranchInfo]:
     if not raw_output:
         return branches
 
-    lines = raw_output.strip().splitlines()
+    lines = raw_output.splitlines()
     for line in lines:
         if not line.strip():
             continue
 
         is_current = line.startswith("* ")
-        cleaned = line[2:].strip()
+        if is_current or line.startswith("+ ") or line.startswith("  "):
+            cleaned = line[2:].strip()
+        else:
+            cleaned = line.strip()
+
+        # Skip detached HEAD / no branch pseudo-entries like "(HEAD detached at abc1234)"
+        if cleaned.startswith("("):
+            continue
 
         # Format:
         # branch_name commit_sha [upstream: ahead X] commit_msg
@@ -224,6 +234,91 @@ def parse_tags(raw_output: str) -> List[TagInfo]:
         if name:
             tags.append(TagInfo(name=name))
     return tags
+
+
+def parse_submodules(raw_output: str, root_dir: str) -> List[SubmoduleInfo]:
+    """Parse `git submodule status --recursive` output into SubmoduleInfo objects.
+
+    Each line has format:
+        <status_char><sha1> <path>[ (<describe>)]
+    where <status_char> is ' ' (clean), '-' (uninitialized), '+' (modified), or 'U' (conflict).
+    Also populates parent_path and children links for nested submodules.
+    """
+    submodules: List[SubmoduleInfo] = []
+    if not raw_output:
+        return submodules
+
+    line_re = re.compile(r"^([ +\-U])([0-9a-fA-F]+)\s+(.+?)(?:\s+\(([^)]+)\))?$")
+    for raw_line in raw_output.splitlines():
+        line = raw_line.rstrip("\r\n")
+        if not line.strip():
+            continue
+        m = line_re.match(line)
+        if not m:
+            continue
+        status_code = m.group(1)
+        commit_hash = m.group(2)
+        rel_path = m.group(3).strip().replace("\\", "/")
+        describe = (m.group(4) or "").strip()
+        name = rel_path.rsplit("/", 1)[-1]
+        abs_path = os.path.normpath(os.path.join(root_dir, rel_path))
+        submodules.append(
+            SubmoduleInfo(
+                path=rel_path,
+                name=name,
+                abs_path=abs_path,
+                commit_hash=commit_hash,
+                status_code=status_code,
+                describe=describe,
+            )
+        )
+
+    # Link nested submodules to their nearest enclosing parent submodule
+    by_path: Dict[str, SubmoduleInfo] = {s.path: s for s in submodules}
+    for sub in sorted(submodules, key=lambda s: s.path.count("/")):
+        parts = sub.path.split("/")
+        for depth in range(len(parts) - 1, 0, -1):
+            candidate_path = "/".join(parts[:depth])
+            if candidate_path in by_path:
+                parent_sub = by_path[candidate_path]
+                sub.parent_path = parent_sub.path
+                parent_sub.children.append(sub)
+                break
+
+    return submodules
+
+
+def build_submodule_tree(submodules: List[SubmoduleInfo]) -> List[SubmoduleTreeNode]:
+    """Build a visual hierarchical tree of folders and submodules from a flat list."""
+    roots: List[SubmoduleTreeNode] = []
+    node_map: Dict[str, SubmoduleTreeNode] = {}
+
+    for sub in sorted(submodules, key=lambda s: s.path):
+        segments = [seg for seg in sub.path.strip("/").split("/") if seg]
+        if not segments:
+            continue
+
+        parent_children = roots
+        prefix = ""
+        for idx, seg in enumerate(segments):
+            prefix = f"{prefix}/{seg}" if prefix else seg
+            is_last = idx == len(segments) - 1
+            existing = node_map.get(prefix)
+            if existing is None:
+                node = SubmoduleTreeNode(
+                    label=seg,
+                    rel_path=prefix,
+                    submodule=sub if is_last else None,
+                )
+                node_map[prefix] = node
+                parent_children.append(node)
+                parent_children = node.children
+            else:
+                if is_last:
+                    existing.submodule = sub
+                parent_children = existing.children
+
+    return roots
 
 
 def parse_log_nodes(raw_output: str) -> List[CommitNode]:

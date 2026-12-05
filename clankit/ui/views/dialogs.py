@@ -184,6 +184,114 @@ class DialogManager:
         dpg.delete_item(modal_tag)
         callback(msg, keep)
 
+    def show_confirm_delete_branch_dialog(
+        self,
+        branch_name: str,
+        on_confirm: Callable[[bool], None],
+        default_force: bool = False,
+        extra_message: str = "",
+    ) -> None:
+        """Prompt for confirmation before deleting a local branch, with force-delete option."""
+        self._ensure_themes()
+        modal_tag = "modal_delete_branch_confirm"
+        if dpg.does_item_exist(modal_tag):
+            dpg.delete_item(modal_tag)
+
+        height = 205 if extra_message else 175
+        with dpg.window(
+            label="Delete Branch Confirmation",
+            tag=modal_tag,
+            modal=True,
+            show=True,
+            no_resize=True,
+            width=450,
+            height=height,
+            pos=[290, 200],
+        ):
+            dpg.add_text(
+                f"Are you sure you want to delete local branch '{branch_name}'?",
+                color=SourceTreeColors.STATUS_DELETED,
+                wrap=420,
+            )
+            if extra_message:
+                dpg.add_spacer(height=4)
+                dpg.add_text(extra_message, color=SourceTreeColors.STATUS_MODIFIED, wrap=420)
+            dpg.add_spacer(height=6)
+            force_tag = dpg.add_checkbox(
+                label="Force delete (-D) even if not fully merged",
+                default_value=default_force,
+            )
+
+            dpg.add_spacer(height=12)
+            with dpg.group(horizontal=True):
+                btn_delete = dpg.add_button(
+                    label="Delete Branch",
+                    width=130,
+                    callback=lambda: self._submit_delete_branch(modal_tag, force_tag, on_confirm),
+                )
+                dpg.bind_item_theme(btn_delete, self._danger_theme)
+                dpg.add_button(label="Cancel", width=80, callback=lambda: dpg.delete_item(modal_tag))
+
+    def _submit_delete_branch(
+        self,
+        modal_tag: str,
+        force_tag: int,
+        callback: Callable[[bool], None],
+    ) -> None:
+        force = bool(dpg.get_value(force_tag))
+        dpg.delete_item(modal_tag)
+        callback(force)
+
+    def show_checkout_remote_branch_dialog(
+        self,
+        remote_branch: str,
+        suggested_local_name: str,
+        conflict_reason: str,
+        on_checkout: Callable[[str], None],
+    ) -> None:
+        """Prompt for a local branch name when checking out a remote branch with a name conflict."""
+        self._ensure_themes()
+        modal_tag = "modal_checkout_remote_branch"
+        if dpg.does_item_exist(modal_tag):
+            dpg.delete_item(modal_tag)
+
+        with dpg.window(
+            label="Checkout Remote Branch",
+            tag=modal_tag,
+            modal=True,
+            show=True,
+            no_resize=True,
+            width=470,
+            height=210,
+            pos=[280, 190],
+        ):
+            dpg.add_text(conflict_reason, color=SourceTreeColors.STATUS_MODIFIED, wrap=440)
+            dpg.add_spacer(height=6)
+            dpg.add_text(f"New local branch name tracking '{remote_branch}':", wrap=440)
+            input_tag = dpg.add_input_text(default_value=suggested_local_name, width=-1)
+
+            dpg.add_spacer(height=12)
+            with dpg.group(horizontal=True):
+                btn_checkout = dpg.add_button(
+                    label="Create & Checkout",
+                    width=150,
+                    callback=lambda: self._submit_checkout_remote(modal_tag, input_tag, on_checkout),
+                )
+                dpg.bind_item_theme(btn_checkout, self._primary_theme)
+                dpg.add_button(label="Cancel", width=80, callback=lambda: dpg.delete_item(modal_tag))
+
+    def _submit_checkout_remote(
+        self,
+        modal_tag: str,
+        input_tag: int,
+        callback: Callable[[str], None],
+    ) -> None:
+        local_name = dpg.get_value(input_tag).strip()
+        if not local_name:
+            return
+        dpg.delete_item(modal_tag)
+        callback(local_name)
+
     def show_confirm_discard_dialog(self, target: str, on_confirm: Callable[[], None]) -> None:
         """Prompt for confirmation before discarding changes."""
         self._ensure_themes()

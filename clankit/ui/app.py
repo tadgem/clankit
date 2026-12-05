@@ -8,7 +8,7 @@ from typing import Optional
 import dearpygui.dearpygui as dpg
 
 from clankit.desktop import get_asset_path
-from clankit.git.models import CommandResult, FileDelta, RepoStatus
+from clankit.git.models import BranchInfo, CommandResult, FileDelta, RepoStatus, SubmoduleInfo
 from clankit.git.repository import GitRepository
 from clankit.git.runner import GitRunner
 from clankit.ui.font_manager import FontManager
@@ -18,6 +18,7 @@ from clankit.ui.views.dialogs import DialogManager
 from clankit.ui.views.history_view import HistoryViewComponent
 from clankit.ui.views.sidebar import SidebarComponent
 from clankit.ui.views.staging_view import StagingViewComponent
+from clankit.ui.views.submodules_view import SubmodulesViewComponent
 from clankit.ui.views.toolbar import ToolbarComponent
 
 
@@ -36,9 +37,12 @@ class ClankitApp:
         self.sidebar: Optional[SidebarComponent] = None
         self.staging_view: Optional[StagingViewComponent] = None
         self.history_view: Optional[HistoryViewComponent] = None
+        self.submodules_view: Optional[SubmodulesViewComponent] = None
         self.console_view: Optional[ConsoleViewComponent] = None
 
-        self.current_view: str = "status"  # 'status' or 'history'
+        self.current_view: str = "status"  # 'status', 'history', or 'submodules'
+        self.superproject_root: Optional[str] = None
+        self.submodules: list[SubmoduleInfo] = []
         self._action_queue: queue.Queue = queue.Queue()
 
         # Connect command runner listener
@@ -72,6 +76,7 @@ class ClankitApp:
                 on_discard_click=self._action_discard_unstaged_dialog,
                 get_repo_path=lambda: self.repo.root,
                 on_theme_change=self._action_change_theme,
+                on_open_parent_repo=self._action_open_parent_repo,
             )
             self.toolbar.build()
 
@@ -86,9 +91,12 @@ class ClankitApp:
                 parent_tag=middle_group,
                 on_select_view=self._switch_view,
                 on_checkout_branch=self._action_checkout_branch,
+                on_checkout_remote_branch=self._action_checkout_remote_branch,
                 on_delete_branch=self._action_delete_branch,
                 on_pop_stash=self._action_pop_stash,
                 on_drop_stash=self._action_drop_stash,
+                on_open_submodule=self._action_open_submodule,
+                on_init_submodule=self._action_init_submodule,
             )
             self.sidebar.build()
 
@@ -113,6 +121,14 @@ class ClankitApp:
                 on_request_commit_files=self._handle_request_commit_files,
             )
             self.history_view.build()
+
+            self.submodules_view = SubmodulesViewComponent(
+                parent_tag=content_container,
+                on_open_submodule=self._action_open_submodule,
+                on_init_submodule=self._action_init_submodule,
+                on_open_parent_repo=self._action_open_parent_repo,
+            )
+            self.submodules_view.build()
 
             # Monospace font binding for code diffs
             if hasattr(self.staging_view, "diff_viewer"):
@@ -154,12 +170,21 @@ class ClankitApp:
 
     def _switch_view(self, view_name: str) -> None:
         self.current_view = view_name
-        if view_name == "status":
-            dpg.show_item(self.staging_view.tag)
-            dpg.hide_item(self.history_view.tag)
-        else:
-            dpg.hide_item(self.staging_view.tag)
-            dpg.show_item(self.history_view.tag)
+        if self.staging_view:
+            if view_name == "status":
+                dpg.show_item(self.staging_view.tag)
+            else:
+                dpg.hide_item(self.staging_view.tag)
+        if self.history_view:
+            if view_name == "history":
+                dpg.show_item(self.history_view.tag)
+            else:
+                dpg.hide_item(self.history_view.tag)
+        if self.submodules_view:
+            if view_name == "submodules":
+                dpg.show_item(self.submodules_view.tag)
+            else:
+                dpg.hide_item(self.submodules_view.tag)
 
     def open_repository(self, path: str) -> None:
         """Switch to another repository."""
@@ -177,6 +202,8 @@ class ClankitApp:
             self.history_view.reset()
         if self.staging_view:
             self.staging_view.reset()
+        if self.submodules_view:
+            self.submodules_view.reset()
 
         self.refresh()
 
@@ -190,10 +217,16 @@ class ClankitApp:
         stashes = self.repo.get_stashes()
         tags = self.repo.get_tags()
         commits = self.repo.get_log(max_count=250)
+        submodules = self.repo.get_submodules()
+        superproject_root = self.repo.get_superproject_root()
+
+        self.submodules = submodules
+        self.superproject_root = superproject_root
 
         # Update Toolbar
         if self.toolbar:
             self.toolbar.update_status(status)
+            self.toolbar.update_superproject(superproject_root)
 
         # Update Sidebar
         if self.sidebar:
@@ -203,6 +236,7 @@ class ClankitApp:
                 stashes=stashes,
                 tags=tags,
                 commit_count=len(commits),
+                submodules=submodules,
             )
 
         # Update Staging View
@@ -212,6 +246,14 @@ class ClankitApp:
         # Update History View
         if self.history_view:
             self.history_view.update_data(commits)
+
+        # Update Submodules View
+        if self.submodules_view:
+            self.submodules_view.update_data(
+                repo_root=self.repo.root,
+                submodules=submodules,
+                superproject_root=superproject_root,
+            )
 
     # ---------------- Toolbar & Action Handlers ----------------
 
@@ -235,14 +277,24 @@ class ClankitApp:
 
     def _action_push(self) -> None:
         status = self.repo.get_status()
-        branch = status.current_branch or "HEAD"
+        if status.is_detached or not status.current_branch:
+            self.dialogs.show_error(
+                "Push Unavailable",
+                "Cannot push while in detached HEAD state. Checkout or create a local branch first.",
+            )
+            return
+
+        branch = status.current_branch
         if self.toolbar:
             self.toolbar.set_busy(True, f"Pushing '{branch}'...")
 
         def _cb(res: CommandResult):
             self._action_queue.put(("refresh_with_result", res))
 
-        self.repo.push(remote="origin", branch=status.current_branch, callback=_cb)
+        if status.upstream:
+            self.repo.push(remote=None, branch=None, callback=_cb)
+        else:
+            self.repo.push(remote="origin", branch=branch, set_upstream=True, callback=_cb)
 
     def _action_fetch(self) -> None:
         if self.toolbar:
@@ -316,14 +368,98 @@ class ClankitApp:
             self.dialogs.show_error("Checkout Failed", res.stderr, res.stdout)
         self.refresh()
 
+    def _action_checkout_remote_branch(self, branch: BranchInfo) -> None:
+        """Checkout a remote branch as a local branch tracking that remote."""
+        remote_ref = branch.name
+        default_local = self.repo.derive_local_branch_name(remote_ref)
+
+        if self.repo.local_branch_exists(default_local):
+            upstream = self.repo.get_branch_upstream(default_local)
+            if upstream == remote_ref:
+                res = self.repo.checkout_remote_branch(remote_ref, local_name=default_local)
+                if not res.success:
+                    self.dialogs.show_error("Checkout Failed", res.stderr, res.stdout)
+                self.refresh()
+                return
+
+            # Conflict: local branch exists without tracking this remote -> prompt for a new local branch name
+            if upstream:
+                reason = f"Local branch '{default_local}' already exists and tracks '{upstream}'."
+            else:
+                reason = f"Local branch '{default_local}' already exists without tracking '{remote_ref}'."
+            prefix = branch.remote_name or "remote"
+            suggested = f"{prefix}-{default_local}"
+
+            def _on_checkout(chosen_local: str) -> None:
+                res = self.repo.checkout_remote_branch(remote_ref, local_name=chosen_local)
+                if not res.success:
+                    self.dialogs.show_error("Checkout Failed", res.stderr, res.stdout)
+                self.refresh()
+
+            self.dialogs.show_checkout_remote_branch_dialog(
+                remote_branch=remote_ref,
+                suggested_local_name=suggested,
+                conflict_reason=reason,
+                on_checkout=_on_checkout,
+            )
+            return
+
+        res = self.repo.checkout_remote_branch(remote_ref, local_name=default_local)
+        if not res.success:
+            self.dialogs.show_error("Checkout Failed", res.stderr, res.stdout)
+        self.refresh()
+
     def _action_delete_branch(self, branch_name: str) -> None:
-        def _on_confirm():
-            res = self.repo.delete_branch(branch_name)
+        def _on_confirm(force: bool) -> None:
+            res = self.repo.delete_branch(branch_name, force=force)
             if not res.success:
+                if not force and "not fully merged" in res.stderr.lower():
+                    self.dialogs.show_confirm_delete_branch_dialog(
+                        branch_name=branch_name,
+                        on_confirm=_on_confirm,
+                        default_force=True,
+                        extra_message=(
+                            f"Branch '{branch_name}' is not fully merged. "
+                            "Keep force delete (-D) checked to delete it anyway."
+                        ),
+                    )
+                    self.refresh()
+                    return
                 self.dialogs.show_error("Delete Branch Failed", res.stderr, res.stdout)
             self.refresh()
 
-        self.dialogs.show_confirm_discard_dialog(f"branch '{branch_name}'", _on_confirm)
+        self.dialogs.show_confirm_delete_branch_dialog(branch_name, _on_confirm)
+
+    def _action_open_submodule(self, submodule: SubmoduleInfo) -> None:
+        """Open an initialized submodule directly as the active repository in this window."""
+        git_marker = os.path.join(submodule.abs_path, ".git")
+        if not submodule.is_initialized or not os.path.exists(git_marker):
+            self.dialogs.show_info(
+                "Submodule Not Initialized",
+                f"Submodule '{submodule.path}' is not initialized yet. Click 'Init' to initialize it first.",
+            )
+            return
+        self.open_repository(submodule.abs_path)
+
+    def _action_init_submodule(self, submodule: Optional[SubmoduleInfo] = None) -> None:
+        """Initialize and update a single submodule or all submodules recursively."""
+        msg = f"Initializing submodule '{submodule.path}'..." if submodule else "Updating all submodules..."
+        if self.toolbar:
+            self.toolbar.set_busy(True, msg)
+
+        def _cb(res: CommandResult):
+            self._action_queue.put(("refresh_with_result", res))
+
+        self.repo.init_submodule(
+            submodule_path=submodule.path if submodule else None,
+            recursive=True,
+            callback=_cb,
+        )
+
+    def _action_open_parent_repo(self) -> None:
+        """Navigate up from a submodule back to its parent superproject repository."""
+        if self.superproject_root:
+            self.open_repository(self.superproject_root)
 
     def _action_pop_stash(self, stash_id: str) -> None:
         res = self.repo.stash_pop(stash_id)

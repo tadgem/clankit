@@ -6,6 +6,7 @@ from clankit.ui.views.diff_viewer import DiffViewerComponent
 from clankit.ui.views.history_view import HistoryViewComponent
 from clankit.ui.views.sidebar import SidebarComponent
 from clankit.ui.views.staging_view import StagingViewComponent
+from clankit.ui.views.submodules_view import SubmodulesViewComponent
 from clankit.ui.views.toolbar import ToolbarComponent
 
 __all__ = [
@@ -15,5 +16,6 @@ __all__ = [
     "HistoryViewComponent",
     "SidebarComponent",
     "StagingViewComponent",
+    "SubmodulesViewComponent",
     "ToolbarComponent",
 ]

@@ -123,6 +123,58 @@ class TagInfo:
 
 
 @dataclass
+class SubmoduleInfo:
+    """Git submodule details, supporting nested submodules."""
+    path: str
+    name: str
+    abs_path: str
+    commit_hash: str = ""
+    status_code: str = " "  # ' ' clean, '-' uninitialized, '+' modified, 'U' conflict
+    describe: str = ""
+    parent_path: Optional[str] = None
+    children: List["SubmoduleInfo"] = field(default_factory=list)
+
+    @property
+    def short_hash(self) -> str:
+        return self.commit_hash[:7] if self.commit_hash else ""
+
+    @property
+    def is_initialized(self) -> bool:
+        return self.status_code != "-"
+
+    @property
+    def is_dirty(self) -> bool:
+        return self.status_code == "+"
+
+    @property
+    def is_conflict(self) -> bool:
+        return self.status_code == "U"
+
+    @property
+    def status_label(self) -> str:
+        if self.status_code == "-":
+            return "Uninitialized"
+        if self.status_code == "+":
+            return "Modified"
+        if self.status_code == "U":
+            return "Conflict"
+        return "Clean"
+
+
+@dataclass
+class SubmoduleTreeNode:
+    """Hierarchical tree node representing either an intermediate directory or a submodule."""
+    label: str
+    rel_path: str
+    submodule: Optional[SubmoduleInfo] = None
+    children: List["SubmoduleTreeNode"] = field(default_factory=list)
+
+    @property
+    def is_submodule(self) -> bool:
+        return self.submodule is not None
+
+
+@dataclass
 class DiffLine:
     """A single line within a diff hunk."""
     line_type: str  # 'addition', 'deletion', 'context', 'hunk_header', 'meta'

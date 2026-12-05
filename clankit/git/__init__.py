@@ -10,6 +10,8 @@ from clankit.git.models import (
     FileDiff,
     RepoStatus,
     StashInfo,
+    SubmoduleInfo,
+    SubmoduleTreeNode,
     TagInfo,
 )
 from clankit.git.repository import GitRepository
@@ -27,5 +29,7 @@ __all__ = [
     "GitRunner",
     "RepoStatus",
     "StashInfo",
+    "SubmoduleInfo",
+    "SubmoduleTreeNode",
     "TagInfo",
 ]

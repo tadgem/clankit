@@ -10,6 +10,7 @@ from clankit.git.models import (
     FileDiff,
     RepoStatus,
     StashInfo,
+    SubmoduleInfo,
     TagInfo,
 )
 from clankit.git.parser import (
@@ -20,6 +21,7 @@ from clankit.git.parser import (
     parse_log_nodes,
     parse_status_porcelain,
     parse_stashes,
+    parse_submodules,
     parse_tags,
 )
 from clankit.git.runner import GitRunner
@@ -67,6 +69,44 @@ class GitRepository:
         """Fetch list of tags."""
         res = self.runner.run(["tag", "-l"], cwd=self.root)
         return parse_tags(res.stdout)
+
+    def get_remotes(self) -> List[str]:
+        """Fetch list of configured remote names."""
+        res = self.runner.run(["remote"], cwd=self.root)
+        if not res.success:
+            return []
+        return [line.strip() for line in res.stdout.splitlines() if line.strip()]
+
+    def get_submodules(self) -> List[SubmoduleInfo]:
+        """Fetch all submodules recursively with status and hierarchy."""
+        res = self.runner.run(["submodule", "status", "--recursive"], cwd=self.root)
+        if not res.success:
+            return []
+        return parse_submodules(res.stdout, self.root)
+
+    def get_superproject_root(self) -> Optional[str]:
+        """Return parent superproject root path if this repo is a submodule, else None."""
+        res = self.runner.run(["rev-parse", "--show-superproject-working-tree"], cwd=self.root)
+        if res.success and res.stdout.strip():
+            return os.path.normpath(res.stdout.strip())
+        return None
+
+    def init_submodule(
+        self,
+        submodule_path: Optional[str] = None,
+        recursive: bool = True,
+        callback: Optional[Callable[[CommandResult], None]] = None,
+    ) -> Optional[CommandResult]:
+        """Initialize and update one submodule or all submodules."""
+        args = ["submodule", "update", "--init"]
+        if recursive:
+            args.append("--recursive")
+        if submodule_path:
+            args.extend(["--", submodule_path])
+        if callback is not None:
+            self.runner.run_async(args, cwd=self.root, callback=callback)
+            return None
+        return self.runner.run(args, cwd=self.root)
 
     def get_log(self, max_count: int = 300, revision: str = "--all") -> List[CommitNode]:
         """Fetch commit history with topological ordering for graph visualization."""
@@ -166,11 +206,64 @@ class GitRepository:
 
     # ---------------- Branch & Remote operations ----------------
 
+    def local_branch_exists(self, branch_name: str) -> bool:
+        """Check whether a local branch ref exists."""
+        res = self.runner.run(
+            ["show-ref", "--verify", "--quiet", f"refs/heads/{branch_name}"],
+            cwd=self.root,
+        )
+        return res.success
+
+    def get_branch_upstream(self, branch_name: str) -> Optional[str]:
+        """Return the configured upstream tracking branch (e.g. 'origin/main') for a local branch."""
+        res = self.runner.run(
+            ["rev-parse", "--abbrev-ref", "--symbolic-full-name", f"{branch_name}@{{upstream}}"],
+            cwd=self.root,
+        )
+        if res.success and res.stdout.strip():
+            return res.stdout.strip()
+        return None
+
+    def derive_local_branch_name(self, remote_branch: str) -> str:
+        """Derive the local branch name by stripping the remote prefix from a remote-tracking ref."""
+        remotes = sorted(self.get_remotes(), key=len, reverse=True)
+        for remote in remotes:
+            prefix = f"{remote}/"
+            if remote_branch.startswith(prefix):
+                return remote_branch[len(prefix) :]
+        if "/" in remote_branch:
+            return remote_branch.split("/", 1)[1]
+        return remote_branch
+
     def checkout_branch(self, branch_name: str, create: bool = False) -> CommandResult:
         """Checkout an existing or new branch."""
         if create:
             return self.runner.run(["checkout", "-b", branch_name], cwd=self.root)
         return self.runner.run(["checkout", branch_name], cwd=self.root)
+
+    def checkout_remote_branch(
+        self,
+        remote_branch: str,
+        local_name: Optional[str] = None,
+    ) -> CommandResult:
+        """Checkout a remote branch as a local tracking branch (never a detached HEAD).
+
+        - If the target local branch does not exist, creates it with `--track` pointing
+          at `remote_branch`.
+        - If the target local branch already exists and tracks `remote_branch`, switches
+          to that local branch.
+        - Otherwise attempts `checkout -b <local> --track <remote>` so Git reports the
+          conflict clearly without detaching HEAD.
+        """
+        target_local = (local_name or self.derive_local_branch_name(remote_branch)).strip()
+        if self.local_branch_exists(target_local):
+            upstream = self.get_branch_upstream(target_local)
+            if upstream == remote_branch:
+                return self.runner.run(["checkout", target_local], cwd=self.root)
+        return self.runner.run(
+            ["checkout", "-b", target_local, "--track", remote_branch],
+            cwd=self.root,
+        )
 
     def delete_branch(self, branch_name: str, force: bool = False) -> CommandResult:
         """Delete a local branch."""
@@ -192,7 +285,7 @@ class GitRepository:
 
     def push(
         self,
-        remote: str = "origin",
+        remote: Optional[str] = "origin",
         branch: Optional[str] = None,
         set_upstream: bool = False,
         callback: Optional[Callable[[CommandResult], None]] = None,
@@ -201,9 +294,10 @@ class GitRepository:
         args = ["push"]
         if set_upstream:
             args.append("-u")
-        args.append(remote)
-        if branch:
-            args.append(branch)
+        if remote:
+            args.append(remote)
+            if branch:
+                args.append(branch)
         self.runner.run_async(args, cwd=self.root, callback=callback)
 
     def merge(self, branch_name: str, no_ff: bool = True) -> CommandResult:

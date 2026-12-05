@@ -5,6 +5,8 @@ from clankit.git.models import (
     CommandResult,
     FileDelta,
     RepoStatus,
+    SubmoduleInfo,
+    SubmoduleTreeNode,
 )
 
 
@@ -76,3 +78,36 @@ def test_branch_info():
         remote_name="origin",
     )
     assert b_remote.short_name == "feature/login"
+
+
+def test_submodule_info_and_tree_node():
+    clean = SubmoduleInfo(
+        path="libs/core",
+        name="core",
+        abs_path="/repo/libs/core",
+        commit_hash="1234567890abcdef",
+        status_code=" ",
+        describe="v1.0.0",
+    )
+    assert clean.short_hash == "1234567"
+    assert clean.is_initialized is True
+    assert clean.is_dirty is False
+    assert clean.is_conflict is False
+    assert clean.status_label == "Clean"
+
+    uninit = SubmoduleInfo(path="vendor/ext", name="ext", abs_path="/repo/vendor/ext", status_code="-")
+    assert uninit.is_initialized is False
+    assert uninit.status_label == "Uninitialized"
+
+    dirty = SubmoduleInfo(path="libs/ui", name="ui", abs_path="/repo/libs/ui", status_code="+")
+    assert dirty.is_dirty is True
+    assert dirty.status_label == "Modified"
+
+    conflict = SubmoduleInfo(path="libs/net", name="net", abs_path="/repo/libs/net", status_code="U")
+    assert conflict.is_conflict is True
+    assert conflict.status_label == "Conflict"
+
+    folder_node = SubmoduleTreeNode(label="libs", rel_path="libs")
+    assert folder_node.is_submodule is False
+    sub_node = SubmoduleTreeNode(label="core", rel_path="libs/core", submodule=clean)
+    assert sub_node.is_submodule is True
